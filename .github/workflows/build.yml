@@ -3,7 +3,7 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 concurrency:
-  group: hexleaf-${{ github.ref }}
+  group: hexleaf-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   package:
@@ -58,7 +58,11 @@ jobs:
           if ($result.status -ne 'passed') { throw "Self-test report was not passed" }
           $process = Start-Process -FilePath (Join-Path $install 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
           if ($process.ExitCode -ne 0 -or (Test-Path (Join-Path $install 'hexleaf.exe'))) { throw "Uninstall failed" }
-          Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-File dist\SHA256SUMS.txt
+          $hashLines = Get-ChildItem dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
+            $digest = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest  $($_.Name)"
+          }
+          $hashLines | Set-Content dist\SHA256SUMS.txt -Encoding ascii
       - name: macOS app and DMG
         if: runner.os == 'macOS'
         shell: bash
@@ -106,6 +110,7 @@ jobs:
       - name: Package size and self-test evidence
         shell: bash
         run: |
+          cp Cargo.lock dist/Cargo.lock
           echo "### Package evidence — ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
           ls -lh dist >> "$GITHUB_STEP_SUMMARY"
           for f in dist/self-test*.json; do
