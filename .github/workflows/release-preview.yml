@@ -1,0 +1,92 @@
+name: Publish tested development preview
+on:
+  workflow_run:
+    workflows: ["Build and package HexLeaf Rust"]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hexleaf-v0.1.0-preview.1
+  cancel-in-progress: false
+jobs:
+  publish:
+    # Only the exact, user-approved CI run can publish this preview.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.id == 51648997023 && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: "51648997023"
+      EXPECTED_SHA: ddd7d9aea773af652b7fac450b010fa91adcc775
+      TAG: v0.1.0-preview.1
+    steps:
+      - name: Verify exact source and completed test gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
+          jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "main" and .status == "completed" and .conclusion == "success"' run.json
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" > jobs.json
+          jq -e '.jobs | length == 5 and all(.[]; .conclusion == "success") and ([.[].name] | sort == (["Rust dependency advisory check","package (windows-2025, windows-x64)","package (macos-15, macos-arm64)","package (macos-15-intel, macos-x64)","package (ubuntu-22.04, linux-x64)"] | sort))' jobs.json
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51648997023
+          pattern: HexLeaf-*
+          path: verified
+      - name: Verify installer checksums and package smoke reports
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          for platform in windows-x64 linux-x64 macos-arm64 macos-x64; do
+            dir="verified/HexLeaf-$platform"
+            test -d "$dir"
+            (cd "$dir" && tr -d '\r' < SHA256SUMS.txt | sha256sum -c -)
+          done
+          jq -e '.status == "passed" and .platform == "windows" and .architecture == "x86_64"' verified/HexLeaf-windows-x64/self-test.json
+          jq -e '.status == "passed" and .platform == "linux" and .architecture == "x86_64"' verified/HexLeaf-linux-x64/self-test-deb.json
+          jq -e '.status == "passed" and .platform == "linux" and .architecture == "x86_64"' verified/HexLeaf-linux-x64/self-test-appimage.json
+          jq -e '.status == "passed" and .platform == "macos" and .architecture == "aarch64"' verified/HexLeaf-macos-arm64/self-test.json
+          jq -e '.status == "passed" and .platform == "macos" and .architecture == "x86_64"' verified/HexLeaf-macos-x64/self-test.json
+          cp verified/HexLeaf-windows-x64/HexLeaf-Windows-Setup.exe release/
+          cp verified/HexLeaf-windows-x64/HexLeaf-Windows-Portable.exe release/
+          cp verified/HexLeaf-linux-x64/HexLeaf-Linux-x86_64.AppImage release/
+          cp verified/HexLeaf-linux-x64/HexLeaf-Linux-amd64.deb release/
+          cp verified/HexLeaf-linux-x64/HexLeaf-Linux-Portable.tar.gz release/
+          cp verified/HexLeaf-macos-arm64/HexLeaf-macos-arm64.{dmg,zip} release/
+          cp verified/HexLeaf-macos-x64/HexLeaf-macos-x64.{dmg,zip} release/
+          (cd release && sha256sum * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt release/
+      - name: Publish preview once
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting."
+            exit 0
+          fi
+          cat > notes.md <<'NOTES'
+          **Development preview — not a stable release.**
+
+          Built and tested on Windows x64, Linux x64, macOS Intel and macOS Apple Silicon. All four automated test suites and packaged-executable self-tests passed; the Rust advisory scan passed with maintenance warnings in transitive dependencies.
+
+          Full feature parity with the Swift app, interactive desktop acceptance, performance benchmarks and release signing/notarization are still pending. Do not disable operating-system security protections. Use non-critical files while evaluating this preview.
+
+          | System | Download |
+          | --- | --- |
+          | macOS Apple Silicon (M1/M2/M3/M4 and newer) | HexLeaf-macos-arm64.dmg |
+          | macOS Intel | HexLeaf-macos-x64.dmg |
+          | Windows x64 | HexLeaf-Windows-Setup.exe |
+          | Linux x64 | HexLeaf-Linux-x86_64.AppImage or HexLeaf-Linux-amd64.deb |
+
+          This free, MIT-licensed preview does not require Rust or other developer tools for installation. Linux still requires compatible desktop system libraries/graphics and a file-dialog portal. macOS is ad-hoc signed; Windows is unsigned.
+
+          Verify downloads using SHA256SUMS.txt. The exact source and evidence are available in [CI run #2](https://github.com/manoharkannepalli/HexLeaf-Rust/actions/runs/51648997023).
+          NOTES
+          gh release create "$TAG" release/* --target "$EXPECTED_SHA" --title "HexLeaf Rust 0.1.0 — Development Preview 1" --notes-file notes.md --prerelease
