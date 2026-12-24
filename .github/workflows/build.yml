@@ -1,0 +1,130 @@
+name: Build and package HexLeaf Rust
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: hexleaf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            name: windows-x64
+          - os: macos-15
+            name: macos-arm64
+          - os: macos-15-intel
+            name: macos-x64
+          - os: ubuntu-22.04
+            name: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build libraries (build runner only)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libdbus-1-dev pkg-config
+      - name: Test
+        run: cargo test --all-targets -- --nocapture
+      - name: Build release (Windows static CRT)
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release
+      - name: Build release
+        if: runner.os != 'Windows'
+        run: cargo build --release
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist
+          choco install nsis -y --no-progress
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" packaging\windows.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target\release\hexleaf.exe dist\HexLeaf-Windows-Portable.exe
+          $setup = (Resolve-Path dist\HexLeaf-Windows-Setup.exe).Path
+          $install = Join-Path $env:RUNNER_TEMP 'HexLeafSmokeInstall'
+          $process = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$install" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+          $report = Join-Path (Resolve-Path dist).Path 'self-test.json'
+          $process = Start-Process -FilePath (Join-Path $install 'hexleaf.exe') -ArgumentList '--self-test', ('"' + $report + '"') -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or !(Test-Path $report)) { throw "Installed executable failed self-test" }
+          $result = Get-Content $report -Raw | ConvertFrom-Json
+          if ($result.status -ne 'passed') { throw "Self-test report was not passed" }
+          $process = Start-Process -FilePath (Join-Path $install 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Test-Path (Join-Path $install 'hexleaf.exe'))) { throw "Uninstall failed" }
+          Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-File dist\SHA256SUMS.txt
+      - name: macOS app and DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p 'dist' 'stage/HexLeaf Rust.app/Contents/MacOS' 'stage/HexLeaf Rust.app/Contents/Resources'
+          cp target/release/hexleaf 'stage/HexLeaf Rust.app/Contents/MacOS/'
+          cp packaging/Info.plist 'stage/HexLeaf Rust.app/Contents/'
+          cp packaging/App.icns 'stage/HexLeaf Rust.app/Contents/Resources/'
+          codesign --force --deep --sign - 'stage/HexLeaf Rust.app'
+          codesign --verify --deep --strict 'stage/HexLeaf Rust.app'
+          ditto -c -k --keepParent 'stage/HexLeaf Rust.app' 'dist/HexLeaf-${{ matrix.name }}.zip'
+          ln -s /Applications stage/Applications
+          hdiutil create -volname 'HexLeaf Rust' -srcfolder stage -ov -format UDZO 'dist/HexLeaf-${{ matrix.name }}.dmg'
+          mkdir -p "$RUNNER_TEMP/hexleaf-mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/hexleaf-mount" 'dist/HexLeaf-${{ matrix.name }}.dmg'
+          trap 'hdiutil detach "$RUNNER_TEMP/hexleaf-mount"' EXIT
+          "$RUNNER_TEMP/hexleaf-mount/HexLeaf Rust.app/Contents/MacOS/hexleaf" --self-test "$PWD/dist/self-test.json"
+          test -s dist/self-test.json
+          (cd dist && shasum -a 256 *.zip *.dmg self-test.json > SHA256SUMS.txt)
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p dist AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/128x128/apps
+          cp target/release/hexleaf AppDir/usr/bin/
+          cp packaging/hexleaf.desktop AppDir/usr/share/applications/
+          cp packaging/hexleaf.png AppDir/usr/share/icons/hicolor/128x128/apps/
+          curl --fail --location --retry 3 -o /tmp/linuxdeploy.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x /tmp/linuxdeploy.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 OUTPUT=HexLeaf-Linux-x86_64.AppImage /tmp/linuxdeploy.AppImage --appdir AppDir --desktop-file packaging/hexleaf.desktop --icon-file packaging/hexleaf.png --output appimage
+          mv HexLeaf-Linux-x86_64.AppImage dist/
+          mkdir -p deb/DEBIAN deb/usr/bin deb/usr/share/applications deb/usr/share/icons/hicolor/128x128/apps
+          cp target/release/hexleaf deb/usr/bin/
+          cp packaging/hexleaf.desktop deb/usr/share/applications/
+          cp packaging/hexleaf.png deb/usr/share/icons/hicolor/128x128/apps/
+          printf 'Package: hexleaf-rust\nVersion: 0.1.0\nArchitecture: amd64\nMaintainer: HexLeaf contributors\nDepends: libc6, libgl1, libx11-6, libxkbcommon0, libwayland-client0, xdg-desktop-portal\nDescription: Local-first lightweight text editor\n' > deb/DEBIAN/control
+          dpkg-deb --build --root-owner-group deb dist/HexLeaf-Linux-amd64.deb
+          tar -czf dist/HexLeaf-Linux-Portable.tar.gz -C target/release hexleaf
+          dpkg-deb -x dist/HexLeaf-Linux-amd64.deb "$RUNNER_TEMP/hexleaf-deb"
+          "$RUNNER_TEMP/hexleaf-deb/usr/bin/hexleaf" --self-test "$PWD/dist/self-test-deb.json"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$PWD/dist/HexLeaf-Linux-x86_64.AppImage" --self-test "$PWD/dist/self-test-appimage.json"
+          test -s dist/self-test-deb.json
+          test -s dist/self-test-appimage.json
+          (cd dist && sha256sum *.AppImage *.deb *.tar.gz self-test-*.json > SHA256SUMS.txt)
+      - name: Package size and self-test evidence
+        shell: bash
+        run: |
+          echo "### Package evidence — ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh dist >> "$GITHUB_STEP_SUMMARY"
+          for f in dist/self-test*.json; do
+            echo ' ```json' >> "$GITHUB_STEP_SUMMARY"
+            cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            echo ' ```' >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HexLeaf-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+  security:
+    name: Rust dependency advisory check
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo generate-lockfile
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit

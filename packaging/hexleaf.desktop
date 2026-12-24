@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=HexLeaf Rust
+Comment=Local-first text and code editor
+Exec=hexleaf %F
+Icon=hexleaf
+Terminal=false
+Type=Application
+Categories=Utility;TextEditor;
