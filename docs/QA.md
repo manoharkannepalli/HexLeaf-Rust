@@ -1,6 +1,6 @@
 # HexLeaf Rust — engineering QA plan
 
-**Status:** Test design and local review only. All Rust execution results are pending the first GitHub Actions run. Never publish an installer or claim a test passed based on source review.
+**Status:** Apple Silicon development candidate passed 42 automated regressions and 7 packaged smoke checks. See [M2 acceptance evidence](QA-M2-2026-12-25.md). Full cross-platform validation is pending; the stable release remains blocked.
 
 ## Quality gates
 

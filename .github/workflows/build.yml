@@ -29,15 +29,15 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libdbus-1-dev pkg-config
       - name: Test
-        run: cargo test --all-targets -- --nocapture
+        run: cargo test --locked --all-targets -- --nocapture
       - name: Build release (Windows static CRT)
         if: runner.os == 'Windows'
         env:
           RUSTFLAGS: -C target-feature=+crt-static
-        run: cargo build --release
+        run: cargo build --locked --release
       - name: Build release
         if: runner.os != 'Windows'
-        run: cargo build --release
+        run: cargo build --locked --release
       - name: Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -130,6 +130,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo generate-lockfile
       - run: cargo install cargo-audit --locked
       - run: cargo audit

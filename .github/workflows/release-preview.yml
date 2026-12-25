@@ -4,15 +4,24 @@ on:
     workflows: ["Build and package HexLeaf Rust"]
     types: [completed]
   workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful main branch build run ID
+        required: true
+        type: string
+      source_sha:
+        description: Exact tested commit SHA
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: hexleaf-v0.1.0-preview.1
+  group: hexleaf-preview-${{ github.event.workflow_run.head_sha || inputs.source_sha }}
   cancel-in-progress: false
 jobs:
   publish:
-    # Only the exact, user-approved CI run can publish this preview.
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.id == 51648997023 && github.event.workflow_run.conclusion == 'success')
+    # Publish only a successful main-branch CI run, never a fork or failed run.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -21,22 +30,24 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RUN_ID: "51648997023"
-      EXPECTED_SHA: ddd7d9aea773af652b7fac450b010fa91adcc775
-      TAG: v0.1.0-preview.1
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      EXPECTED_SHA: ${{ github.event.workflow_run.head_sha || inputs.source_sha }}
     steps:
       - name: Verify exact source and completed test gates
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "TAG=v0.1.0-preview-${EXPECTED_SHA:0:12}" >> "$GITHUB_ENV"
           gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
-          jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "main" and .status == "completed" and .conclusion == "success"' run.json
+          jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/build.yml" and .status == "completed" and .conclusion == "success"' run.json
           gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?filter=all&per_page=100" > jobs.json
           jq -e '.jobs | group_by(.name) | map(max_by(.id)) | length == 5 and all(.[]; .conclusion == "success") and ([.[].name] | sort == (["Rust dependency advisory check","package (windows-2025, windows-x64)","package (macos-15, macos-arm64)","package (macos-15-intel, macos-x64)","package (ubuntu-22.04, linux-x64)"] | sort))' jobs.json
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 51648997023
+          run-id: ${{ env.RUN_ID }}
           pattern: HexLeaf-*
           path: verified
       - name: Verify installer checksums and package smoke reports
@@ -74,7 +85,7 @@ jobs:
           cat > notes.md <<'NOTES'
           **Development preview — not a stable release.**
 
-          Built and tested on Windows x64, Linux x64, macOS Intel and macOS Apple Silicon. All four automated test suites and packaged-executable self-tests passed; the Rust advisory scan passed with maintenance warnings in transitive dependencies.
+          Built and tested on Windows x64, Linux x64, macOS Intel and macOS Apple Silicon. All four automated test suites and packaged-executable self-tests passed, along with the Rust advisory gate.
 
           Full feature parity with the Swift app, interactive desktop acceptance, performance benchmarks and release signing/notarization are still pending. Do not disable operating-system security protections. Use non-critical files while evaluating this preview.
 
@@ -87,6 +98,7 @@ jobs:
 
           This free, MIT-licensed preview does not require Rust or other developer tools for installation. Linux still requires compatible desktop system libraries/graphics and a file-dialog portal. macOS is ad-hoc signed; Windows is unsigned.
 
-          Verify downloads using SHA256SUMS.txt. The exact source and evidence are available in [CI run #2](https://github.com/manoharkannepalli/HexLeaf-Rust/actions/runs/51648997023).
+          Verify downloads using SHA256SUMS.txt. The exact source and CI evidence are linked below.
           NOTES
-          gh release create "$TAG" release/* --target "$EXPECTED_SHA" --title "HexLeaf Rust 0.1.0 — Development Preview 1" --notes-file notes.md --prerelease
+          printf "\nCI: https://github.com/%s/actions/runs/%s\n" "$GH_REPO" "$RUN_ID" >> notes.md
+          gh release create "$TAG" release/* --target "$EXPECTED_SHA" --title "HexLeaf Rust 0.1.0 — Development Preview ${EXPECTED_SHA:0:12}" --notes-file notes.md --prerelease
