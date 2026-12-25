@@ -1,0 +1,16 @@
+{
+  "architecture": "aarch64",
+  "checks": [
+    "unicode_open",
+    "search_replace",
+    "encoding_preservation",
+    "recovery",
+    "private_tab_exclusion",
+    "external_change_guard",
+    "paged_file_preservation"
+  ],
+  "elapsed_ms": 17,
+  "platform": "macos",
+  "status": "passed",
+  "version": "0.1.0"
+}
